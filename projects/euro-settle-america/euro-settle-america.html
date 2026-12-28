@@ -64,7 +64,7 @@
 <script>
 (function(){
 
-const BASE = 'https://raw.githubusercontent.com/aeromidd/aeromidd.github.io/main/projects/euro-settle-america/binFiles/';
+const BASE = 'https://raw.githubusercontent.com/aeromidd/aeromidd.github.io/main/projects/euro-settle-america/binFiles2/';
 const HEIGHT = 20;                       // relief height
 const minY = 100, maxY = 5000, zoomStep = 250;
 
@@ -80,6 +80,10 @@ const colorSchemes = {
 
 let scene, camera, renderer, controls, mesh;
 let currentScheme = "popcorn";
+const uniforms = {
+  unexploredColor: { value: new THREE.Color() },
+  exploredColor:   { value: new THREE.Color() }
+};
 let currentData = null;                  // bytes of the frame on screen
 let years = [], nVerts = 0, latest = 0;
 const frameCache = {};
@@ -127,28 +131,43 @@ async function buildMesh(){
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(3*n), 3));
+  geometry.setAttribute('field', new THREE.BufferAttribute(new Uint8Array(n), 1, true));
   geometry.setIndex(new THREE.BufferAttribute(faces, 1));
 
-  mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
-    vertexColors: true, side: THREE.DoubleSide, flatShading: true
-  }));
+  // Colour is decided per pixel, so the frontier is a clean line
+  const material = new THREE.MeshStandardMaterial({
+    side: THREE.DoubleSide, flatShading: true
+  });
+  material.onBeforeCompile = shader => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = 'attribute float field;\nvarying float vField;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>',
+        '#include <begin_vertex>\nvField = field;');
+    shader.fragmentShader =
+      'uniform vec3 unexploredColor;\nuniform vec3 exploredColor;\nvarying float vField;\n' +
+      shader.fragmentShader.replace('#include <color_fragment>',
+        'diffuseColor.rgb = vField > 0.5 ? exploredColor : unexploredColor;');
+  };
+  mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
   scene.add(mesh);
 }
 
-// ---------------- Update heights and colours ----------------
+// ---------------- Update colours and heights ----------------
+function applyColors(){
+  const scheme = colorSchemes[currentScheme];
+  uniforms.unexploredColor.value.fromArray(scheme[1]);
+  uniforms.exploredColor.value.fromArray(scheme[2]);
+}
+
 function applyFrame(){
   if(!mesh || !currentData) return;
   const pos = mesh.geometry.attributes.position;
-  const col = mesh.geometry.attributes.color;
-  const scheme = colorSchemes[currentScheme];
-  for(let i=0;i<nVerts;i++){
-    pos.array[3*i+1] = currentData[i]/255*HEIGHT;
-    col.array.set(scheme[currentData[nVerts+i]], 3*i);
-  }
+  const field = mesh.geometry.attributes.field;
+  for(let i=0;i<nVerts;i++) pos.array[3*i+1] = currentData[i]/255*HEIGHT;
+  field.array.set(currentData.subarray(nVerts, 2*nVerts));
   pos.needsUpdate = true;
-  col.needsUpdate = true;
+  field.needsUpdate = true;
 }
 
 async function showYear(year){
@@ -200,7 +219,8 @@ async function init(){
   camera.lookAt(controls.target);
 
   document.querySelectorAll('input[name="colors"]').forEach(r =>
-    r.addEventListener('change', e => { currentScheme = e.target.value; applyFrame(); }));
+    r.addEventListener('change', e => { currentScheme = e.target.value; applyColors(); }));
+  applyColors();
 
   document.getElementById('zoomIn').onclick = () => zoomCamera(-zoomStep);
   document.getElementById('zoomOut').onclick = () => zoomCamera(zoomStep);
